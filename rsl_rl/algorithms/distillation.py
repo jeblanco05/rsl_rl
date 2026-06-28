@@ -25,6 +25,7 @@ class Distillation:
         gradient_length: int = 15,
         learning_rate: float = 1e-3,
         max_grad_norm: float | None = None,
+        latent_distillation_coef: float = 0.0,
         loss_type: str = "mse",
         optimizer: str = "adam",
         device: str = "cpu",
@@ -47,6 +48,7 @@ class Distillation:
         self.policy = policy
         self.policy.to(self.device)
         self.storage = None  # Initialized later
+        self.latent_distillation_coef = latent_distillation_coef
 
         # Initialize the optimizer
         self.optimizer = resolve_optimizer(optimizer)(self.policy.parameters(), lr=learning_rate)
@@ -116,6 +118,7 @@ class Distillation:
     def update(self) -> dict[str, float]:
         self.num_updates += 1
         mean_behavior_loss = 0
+        mean_latent_loss = 0.0
         loss = 0
         cnt = 0
 
@@ -129,9 +132,16 @@ class Distillation:
                 # Behavior cloning loss
                 behavior_loss = self.loss_fn(actions, privileged_actions)
 
+                # ---- Latent distillation loss z -> z_hat (opcional) ----
+                if self.latent_distillation_coef > 0.0 and hasattr(self.policy, "latent_distillation_loss"):
+                    latent_loss = self.policy.latent_distillation_loss(obs, self.loss_fn)
+                else:
+                    latent_loss = torch.tensor(0.0, device=self.device)
+
                 # Total loss
-                loss = loss + behavior_loss
+                loss = loss + behavior_loss + self.latent_distillation_coef * latent_loss
                 mean_behavior_loss += behavior_loss.item()
+                mean_latent_loss += latent_loss.item()
                 cnt += 1
 
                 # Gradient step
@@ -151,12 +161,13 @@ class Distillation:
                 self.policy.detach_hidden_states(dones.view(-1))
 
         mean_behavior_loss /= cnt
+        mean_latent_loss /= cnt
         self.storage.clear()
         self.last_hidden_states = self.policy.get_hidden_states()
         self.policy.detach_hidden_states()
 
         # Construct the loss dictionary
-        loss_dict = {"behavior": mean_behavior_loss}
+        loss_dict = {"behavior": mean_behavior_loss,"latent": mean_latent_loss,}
 
         return loss_dict
 

@@ -51,6 +51,7 @@ class DPPO:
         # Distillation parameters
         distillation_loss_coef: float = 0.5,
         ppo_loss_coef: float = 0.5,
+        latent_distillation_coef: float = 0.0,
         distillation_loss_type: str = "mse",
         # General
         device: str = "cpu",
@@ -98,6 +99,7 @@ class DPPO:
         # D-PPO loss coefficients (alpha and beta in the paper)
         self.distillation_loss_coef = distillation_loss_coef
         self.ppo_loss_coef = ppo_loss_coef
+        self.latent_distillation_coef = latent_distillation_coef
 
         # Distillation loss function
         loss_fn_dict = {
@@ -189,13 +191,13 @@ class DPPO:
         mean_surrogate_loss = 0.0
         mean_entropy = 0.0
         mean_distillation_loss = 0.0
+        mean_latent_loss = 0.0
 
         if self.policy.is_recurrent:
             generator = self.storage.recurrent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
         else:
-            #print("DPPO 1")
             generator = self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
-        #print("DPPO 2")
+
         for (
             obs_batch,
             actions_batch,
@@ -208,8 +210,7 @@ class DPPO:
             hidden_states_batch,
             masks_batch,
         ) in generator:
-            #print("DPPO 3")
-            original_batch_size = obs_batch.batch_size[0] #ADD new
+            original_batch_size = obs_batch.batch_size[0]
 
             # ---- per-mini-batch advantage normalisation ----
             if self.normalize_advantage_per_mini_batch:
@@ -217,18 +218,13 @@ class DPPO:
                     advantages_batch = (advantages_batch - advantages_batch.mean()) / (
                         advantages_batch.std() + 1e-8
                     )
-            #print("DPPO 4")
             # ---- re-evaluate student under current parameters ----
             self.policy.act(obs_batch)
-            #print("DPPO 5")
             actions_log_prob_batch = self.policy.get_actions_log_prob(actions_batch)
-            #print("DPPO 6")
             value_batch = self.policy.evaluate_critic(obs_batch)
-            #print("DPPO 7")
             mu_batch = self.policy.action_mean[:original_batch_size]
             sigma_batch = self.policy.action_std[:original_batch_size]
             entropy_batch = self.policy.entropy[:original_batch_size]
-            #print("DPPO 8")
             # ---- adaptive learning rate (KL-based) ----
             if self.desired_kl is not None and self.schedule == "adaptive":
                 with torch.inference_mode():
@@ -292,8 +288,17 @@ class DPPO:
                 teacher_actions = self.policy.evaluate(obs_batch)
             distillation_loss = self.distillation_loss_fn(student_mean_actions, teacher_actions)
 
-            # ---- Combined loss (equation 4 in the paper) ----
-            total_loss = self.distillation_loss_coef * distillation_loss + self.ppo_loss_coef * ppo_loss
+            # ---- Latent distillation loss z -> z_hat (opcional) ----
+            if self.latent_distillation_coef > 0.0 and hasattr(self.policy, "latent_distillation_loss"):
+                latent_loss = self.policy.latent_distillation_loss(obs_batch, self.distillation_loss_fn)
+            else:
+                latent_loss = torch.tensor(0.0, device=self.device)
+
+            # ---- Combined loss ----
+            total_loss = (self.distillation_loss_coef * distillation_loss
+                + self.ppo_loss_coef * ppo_loss
+                + self.latent_distillation_coef * latent_loss
+            )
 
             # ---- Gradient step ----
             self.optimizer.zero_grad()
@@ -310,12 +315,15 @@ class DPPO:
             mean_surrogate_loss += surrogate_loss.item()
             mean_entropy += entropy_batch.mean().item()
             mean_distillation_loss += distillation_loss.item()
+            mean_latent_loss += latent_loss.item()
+
 
         num_updates = self.num_learning_epochs * self.num_mini_batches
         mean_value_loss /= num_updates
         mean_surrogate_loss /= num_updates
         mean_entropy /= num_updates
         mean_distillation_loss /= num_updates
+        mean_latent_loss /= num_updates
 
         self.storage.clear()
 
@@ -324,6 +332,7 @@ class DPPO:
             "surrogate": mean_surrogate_loss,
             "entropy": mean_entropy,
             "behavior": mean_distillation_loss,
+            "latent": mean_latent_loss,
         }
 
     def broadcast_parameters(self) -> None:

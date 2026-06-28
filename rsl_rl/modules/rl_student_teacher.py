@@ -1,8 +1,3 @@
-# Copyright (c) 2021-2025, ETH Zurich and NVIDIA CORPORATION
-# All rights reserved.
-#
-# SPDX-License-Identifier: BSD-3-Clause
-
 from __future__ import annotations
 
 import torch
@@ -15,24 +10,7 @@ from rsl_rl.modules.student_teacher import StudentTeacher
 
 
 class StudentTeacherDPPO(StudentTeacher):
-    """Student-Teacher policy extended with a critic head for D-PPO training.
-
-    D-PPO requires the student to maintain its own value function in order to
-    compute GAE returns and the PPO value loss.  This class adds a critic MLP
-    (and optional observation normalizer) on top of :class:`StudentTeacher`
-    without altering any of the existing student/teacher logic.
-
-    The critic receives the same observations as the student (``policy`` obs
-    group), mirroring the design of :class:`ActorCritic`.
-
-    New constructor parameters
-    --------------------------
-    critic_hidden_dims : list[int]
-        Hidden layer sizes for the critic MLP.  Defaults to ``[256, 256, 256]``.
-    critic_obs_normalization : bool
-        Whether to apply empirical normalisation to the critic observations.
-        Defaults to ``False``.
-    """
+    """Student-Teacher policy extended with a critic head for D-PPO training."""
 
     def __init__(
         self,
@@ -48,9 +26,8 @@ class StudentTeacherDPPO(StudentTeacher):
         super().__init__(obs, obs_groups, num_actions, **kwargs)
 
         # Compute the number of student/critic observations (same obs group)
-        num_critic_obs = sum(obs[g].shape[-1] for g in obs_groups["policy"])
+        num_critic_obs = sum(obs[g].shape[-1] for g in obs_groups["critic"])
 
-        # Critic MLP: obs -> scalar value estimate
         self.critic = MLP(num_critic_obs, 1, list(critic_hidden_dims), kwargs.get("activation", "elu"))
         print(f"Critic MLP (D-PPO): {self.critic}")
 
@@ -61,21 +38,11 @@ class StudentTeacherDPPO(StudentTeacher):
         else:
             self.critic_obs_normalizer = torch.nn.Identity()
         
-        # =========================================================
-        # PRUEBA 2: BLINDAJE DE MODOS Y GRADIENTES
-        # =========================================================
-        
-        # 1. Congelar el Teacher explícitamente a nivel de autograd
         for param in self.teacher.parameters():
             param.requires_grad = False
             
-        # 2. Forzar el Teacher a modo evaluación
         self.teacher.eval()
 
-        # 3. Empujar TODA la política (Student, Teacher y Critic) a modo eval
-        # justo al nacer. Esto obliga a cuDNN a inicializar los kernels de 
-        # forma homogénea en el primer paso. El Runner.learn() ya se encargará 
-        # de pasar a train() lo que necesite cuando vaya a optimizar.
         self.eval()
 
     def evaluate_critic(self,obs: TensorDict) -> torch.Tensor:

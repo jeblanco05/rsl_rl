@@ -8,6 +8,7 @@
 from .memory import HiddenState, Memory
 from .mlp import MLP
 from .normalization import EmpiricalDiscountedVariationNormalization, EmpiricalNormalization
+from .latent_actor import LatentActor
 
 __all__ = [
     "MLP",
@@ -15,4 +16,5 @@ __all__ = [
     "EmpiricalNormalization",
     "HiddenState",
     "Memory",
+    "LatentActor",
 ]

@@ -10,7 +10,7 @@ from tensordict import TensorDict
 import rsl_rl
 from rsl_rl.algorithms import DPPO
 from rsl_rl.env import VecEnv
-from rsl_rl.modules import StudentTeacherRecurrent, StudentTeacherDPPO
+from rsl_rl.modules import StudentTeacherDPPO, StudentTeacherLatentDPPO
 from rsl_rl.runners import OnPolicyRunner
 from rsl_rl.utils import resolve_obs_groups, store_code_state
 
@@ -38,26 +38,18 @@ class DPPORunner(OnPolicyRunner):
         log_dir: str | None = None,
         device: str = "cpu",
     ) -> None:
-        print("-------- INNIT DPPORUNNER ---------")
-        
-        # 1. Resolver los grupos de observaciones antes de pasarlos al padre
         obs = env.get_observations()
         train_cfg["obs_groups"] = resolve_obs_groups(
             obs, train_cfg.get("obs_groups", {}), default_sets=["teacher"]
         )
         
-        # 2. Llamada crítica al padre. Esto inicializa todo el sistema de logs y llama a self._construct_algorithm()
         super().__init__(env=env, train_cfg=train_cfg, log_dir=log_dir, device=device)
         
-        # 3. Variables adicionales propias de D-PPO
         self.git_status_repos = [rsl_rl.__file__]
-        print("END INIT DPPORUNNER")
 
     def learn(self, num_learning_iterations: int, init_at_random_ep_len: bool = False) -> None:
-        print("Starting learn rsl-rl")
         # Initialise writer
         self._prepare_logging_writer()
-        #print("PPO 1")
 
         # Guard: teacher weights must be loaded before training
         if not self.alg.policy.loaded_teacher:
@@ -65,15 +57,12 @@ class DPPORunner(OnPolicyRunner):
                 "Teacher model parameters not loaded. "
                 "Please call runner.load() with a teacher checkpoint before calling learn()."
             )
-        #print("PPO 2")
         if init_at_random_ep_len:
             self.env.episode_length_buf = torch.randint_like(
                 self.env.episode_length_buf, high=int(self.env.max_episode_length)
             )
-        #print("PPO 3")
         obs = self.env.get_observations().to(self.device)
         self.train_mode()
-        #print("PPO 4")
         # Book-keeping buffers
         ep_infos = []
         rewbuffer = deque(maxlen=100)
@@ -85,32 +74,22 @@ class DPPORunner(OnPolicyRunner):
         if self.is_distributed:
             print(f"Synchronizing parameters for rank {self.gpu_global_rank}...")
             self.alg.broadcast_parameters()
-        #print("PPO 5")
         start_iter = self.current_learning_iteration
         tot_iter = start_iter + num_learning_iterations
 
-        #print("Starting loop")
         for it in range(start_iter, tot_iter):
             start = time.time()
-            #print("PPO 5.1 it: ",it)
             # ---- Rollout ----
             with torch.inference_mode():
-                #print("PPO 5.2")
                 for sp in range(self.num_steps_per_env):
-                    #print("PPO 5.3 step: ",sp)
                     actions = self.alg.act(obs)
-
-                    #torch.cuda.synchronize()
                     
-                    #print("PPO 5.4")
                     obs, rewards, dones, extras = self.env.step(actions.to(self.env.device))
-                    #print("PPO 5.5")
                     obs, rewards, dones = (
                         obs.to(self.device),
                         rewards.to(self.device),
                         dones.to(self.device),
                     )
-                    #print("PPO 6")
                     self.alg.process_env_step(obs, rewards, dones, extras)
 
                     if self.log_dir is not None:
@@ -128,13 +107,16 @@ class DPPORunner(OnPolicyRunner):
 
                 collection_time = time.time() - start
                 start = time.time()
-                #print("PPO 7")
+                
                 # Compute GAE returns
                 self.alg.compute_returns(obs)
-            #print("PPO 8")
+            
             # ---- Policy update ----
             loss_dict = self.alg.update()
-            #print("PPO 9")
+
+            if hasattr(self.alg.policy, "step_freeze_schedule"):
+                self.alg.policy.step_freeze_schedule()
+
             learn_time = time.time() - start
             self.current_learning_iteration = it
 
@@ -150,7 +132,7 @@ class DPPORunner(OnPolicyRunner):
                 if self.logger_type in ["wandb", "neptune"] and git_file_paths:
                     for path in git_file_paths:
                         self.writer.save_file(path)
-            #print("PPO 10")
+
         # Final checkpoint
         if self.log_dir is not None and not self.disable_logs:
             self.save(os.path.join(self.log_dir, f"model_{self.current_learning_iteration}.pt"))
@@ -257,7 +239,7 @@ class DPPORunner(OnPolicyRunner):
         print("Starting contruct algoritm rsl-rl")
         # Build student-teacher policy
         student_teacher_class = eval(self.policy_cfg.pop("class_name"))
-        policy: StudentTeacherDPPO = student_teacher_class(
+        policy: StudentTeacherDPPO | StudentTeacherLatentDPPO = student_teacher_class(
             obs,
             self.cfg["obs_groups"],
             self.env.num_actions,

@@ -12,6 +12,9 @@ from .student_teacher import StudentTeacher
 from .student_teacher_recurrent import StudentTeacherRecurrent
 from .symmetry import resolve_symmetry_config
 from .rl_student_teacher import StudentTeacherDPPO
+from .rl_student_teacher_latent import StudentTeacherLatentDPPO
+from .actor_critic_latent import ActorCriticLatent
+from .student_teacher_latent import StudentTeacherLatent
 
 __all__ = [
     "ActorCritic",
@@ -22,4 +25,7 @@ __all__ = [
     "resolve_rnd_config",
     "resolve_symmetry_config",
     "StudentTeacherDPPO",
+    "StudentTeacherLatentDPPO",
+    "ActorCriticLatent",
+    "StudentTeacherLatent",
 ]
