@@ -99,7 +99,7 @@ class StudentTeacherLatent(StudentTeacher):
             lateral_hidden_dims=lateral_student_hidden_dims,
             **student_tcn_kwargs,
         )
-        self.student.set_actor_base_frozen(True)
+        self.student.set_actor_base_frozen(False) #TODO
 
         self.eval()
 

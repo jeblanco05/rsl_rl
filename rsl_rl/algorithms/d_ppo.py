@@ -192,6 +192,10 @@ class DPPO:
         mean_entropy = 0.0
         mean_distillation_loss = 0.0
         mean_latent_loss = 0.0
+        
+        is_actor_frozen = False
+        is_lateral_net_frozen = False
+        is_critic_frozen = False
 
         if self.policy.is_recurrent:
             generator = self.storage.recurrent_mini_batch_generator(self.num_mini_batches, self.num_learning_epochs)
@@ -212,6 +216,12 @@ class DPPO:
         ) in generator:
             original_batch_size = obs_batch.batch_size[0]
 
+            if hasattr(self.policy.student, "actor_base"):
+                is_actor_frozen = not any(param.requires_grad for param in self.policy.student.actor_base.parameters())
+                is_lateral_net_frozen = not any(param.requires_grad for param in self.policy.student.lateral_net.parameters())
+                is_critic_frozen = not any(param.requires_grad for param in self.policy.critic.parameters())
+
+
             # ---- per-mini-batch advantage normalisation ----
             if self.normalize_advantage_per_mini_batch:
                 with torch.no_grad():
@@ -226,7 +236,7 @@ class DPPO:
             sigma_batch = self.policy.action_std[:original_batch_size]
             entropy_batch = self.policy.entropy[:original_batch_size]
             # ---- adaptive learning rate (KL-based) ----
-            if self.desired_kl is not None and self.schedule == "adaptive":
+            if self.desired_kl is not None and self.schedule == "adaptive" and not is_actor_frozen:
                 with torch.inference_mode():
                     kl = torch.sum(
                         torch.log(sigma_batch / old_sigma_batch + 1e-5)
@@ -274,11 +284,33 @@ class DPPO:
                 ).mean()
             else:
                 value_loss = (returns_batch - value_batch).pow(2).mean()
+            
+            # TODO
+            if is_actor_frozen:
+                entropy_coef = 0.0 
+                surrogate_loss_coef = 0.0
+                self.distillation_loss_coef = 1.0
+                self.ppo_loss_coef = 0.3
+                if is_critic_frozen:
+                    self.ppo_loss_coef = 0.0
+
+            else:
+                entropy_coef = self.entropy_coef 
+                surrogate_loss_coef = 1.0
+                self.distillation_loss_coef = 0.5
+                self.ppo_loss_coef = 0.5
+            
+            if is_lateral_net_frozen:
+                self.distillation_loss_coef = 0.0
+                self.ppo_loss_coef = 1.0
+                self.latent_distillation_coef = 0.0
+            # surrogate_loss_coef = 1.0
+            # entropy_coef = self.entropy_coef
 
             ppo_loss = (
-                surrogate_loss
+                surrogate_loss_coef * surrogate_loss
                 + self.value_loss_coef * value_loss
-                - self.entropy_coef * entropy_batch.mean()
+                - entropy_coef * entropy_batch.mean()
             )
 
             # ---- Distillation loss (teacher actions vs student mean actions) ----

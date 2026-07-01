@@ -34,6 +34,8 @@ class StudentTeacherLatentDPPO(StudentTeacherDPPO):
         tcn_conv_layers: list[Conv1dLayerCfg] | None = None,
         critic_obs_normalization: bool = False,
         freeze_actor_base_steps: int = 0,
+        freeze_lateral_net_steps: int = 0,
+        freeze_critic_steps: int = 0,
         **kwargs: dict[str, Any],
     ) -> None:
     
@@ -55,7 +57,9 @@ class StudentTeacherLatentDPPO(StudentTeacherDPPO):
         self.latent_dim = latent_dim
         self.critic_keys = critic_keys
 
-        self.freeze_actor_base_steps = freeze_actor_base_steps
+        self.freeze_actor_base_steps = freeze_actor_base_steps #TODO descongelado 0.0
+        self.freeze_lateral_net_steps = freeze_lateral_net_steps # TODO self.freeze_actor_base_steps
+        self.freeze_critic_steps = freeze_critic_steps
         self._current_step = 0
 
         # Teacher: LatentActor with lateral MLP (obs_priv → z)
@@ -102,7 +106,7 @@ class StudentTeacherLatentDPPO(StudentTeacherDPPO):
             lateral_hidden_dims=lateral_student_hidden_dims,
             **student_tcn_kwargs,
         )
-        self.student.set_actor_base_frozen(True)
+        self.student.set_actor_base_frozen(True) #TODO
 
         # Critic
         num_critic_obs = sum(obs[g].shape[-1] for g in critic_keys)
@@ -113,6 +117,7 @@ class StudentTeacherLatentDPPO(StudentTeacherDPPO):
         self.critic_obs_normalizer = (
             EmpiricalNormalization(num_critic_obs) if critic_obs_normalization else nn.Identity()
         )
+        self.set_critic_frozen(False) #TODO
 
         self.eval()
 
@@ -122,13 +127,25 @@ class StudentTeacherLatentDPPO(StudentTeacherDPPO):
         Unfreezes ``actor_base`` of the student when
         ``freeze_actor_base_steps`` iterations are exceeded.
         """
-        if self.freeze_actor_base_steps <= 0:
+        if self.freeze_actor_base_steps < 0 and self.freeze_lateral_net_steps < 0 and self.freeze_critic_steps < 0:
             return
         self._current_step += 1
         if self._current_step == self.freeze_actor_base_steps:
             self.student.set_actor_base_frozen(False)
             print(
                 f"[StudentTeacherLatentDPPO] actor_base unfrozen "
+                f"after {self._current_step} iterations."
+            )
+        if self._current_step == self.freeze_critic_steps:
+            self.set_critic_frozen(False)
+            print(
+                f"[StudentTeacherLatentDPPO] critic unfrozen "
+                f"after {self._current_step} iterations."
+            )
+        if self._current_step == self.freeze_lateral_net_steps:
+            self.student.set_lateral_net_frozen(True)
+            print(
+                f"[StudentTeacherLatentDPPO] lateral_net frozen "
                 f"after {self._current_step} iterations."
             )
 
@@ -139,6 +156,12 @@ class StudentTeacherLatentDPPO(StudentTeacherDPPO):
     def evaluate_critic(self, obs: TensorDict) -> torch.Tensor:
         critic_obs = self.critic_obs_normalizer(self._get_critic_obs(obs))
         return self.critic(critic_obs)
+    
+    def set_critic_frozen(self, frozen: bool) -> None:
+        """Freezes or unfreezes ``critic``."""
+        for param in self.critic.parameters():
+            param.requires_grad = not frozen
+        print(f"[StudentTeacherLatentDPPO] critic {'frozen' if frozen else 'unfrozen'}.")
 
     # Auxiliary latent distillation loss
     def latent_distillation_loss(

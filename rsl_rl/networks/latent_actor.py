@@ -134,6 +134,12 @@ class LatentActor(nn.Module):
         for param in self.actor_base.parameters():
             param.requires_grad = not frozen
         print(f"[LatentActor] actor_base {'frozen' if frozen else 'unfrozen'}.")
+    
+    def set_lateral_net_frozen(self, frozen: bool) -> None:
+        """Freezes or unfreezes ``lateral_net``."""
+        for param in self.lateral_net.parameters():
+            param.requires_grad = not frozen
+        print(f"[LatentActor] lateral_net {'frozen' if frozen else 'unfrozen'}.")
 
     def __getitem__(self, idx: int):
         """Compatibility with ONNX exporter (expects nn.Sequential)."""
