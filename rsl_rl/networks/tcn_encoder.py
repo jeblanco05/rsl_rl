@@ -85,23 +85,31 @@ class TCNEncoder(nn.Module):
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        leading = x.shape[:-1] 
+        # Convert shape to a list to ensure TorchScript compatibility
+        shape = list(x.shape)
+        leading = shape[:-1]
+        
+        # Manually construct the new shape list 
+        new_shape = leading + [self.num_history_frames, self.obs_dim_per_frame]
+        
+        # [..., T*D] -> [..., T, D]
+        x = x.view(new_shape)
 
-        # [..., T*D] → [..., T, D]
-        x = x.view(*leading, self.num_history_frames, self.obs_dim_per_frame)
-
-        # Preparar para Conv1d: [B_flat, Channels, T]
-        batch_flat = x.shape[:-2]          
+        # Prepare for Conv1d: [B_flat, Channels, T]
+        batch_flat = list(x.shape)[:-2]          
         T = self.num_history_frames
         C = self.obs_dim_per_frame       
 
         x = x.reshape(-1, T, C).permute(0, 2, 1)     # [B_flat, C, T]
         
-        # 1. Pasa directamente por las convoluciones
+        # 1. Pass directly through the convolutions
         x = self.conv_stack(x)                       # [B_flat, out_ch, L_out]
         x = x.flatten(start_dim=1)                   # [B_flat, out_ch * L_out]
         
-        # 2. Pasa por el MLP final (flatten -> 256 -> 8)
+        # 2. Pass through the final MLP (flatten -> projection_hidden_dim -> latent_dim)
         x = self.projection(x)                       # [B_flat, latent_dim]
 
-        return x.view(*batch_flat, self.latent_dim)
+        # Reconstruct the final output shape list for TorchScript
+        final_shape = batch_flat + [self.latent_dim]
+        
+        return x.view(final_shape)
